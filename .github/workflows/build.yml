@@ -1,35 +1,91 @@
-      - name: İki ZIP parçasını birleştir
+name: Android APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: GitHub reposunu indir
+        uses: actions/checkout@v4
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Java 21 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Android SDK araçlarını kur
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+          accept-android-sdk-licenses: true
+
+      - name: Android paketlerini kur
+        shell: bash
+        run: |
+          set -e
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platform-tools"
+          "$SDKMANAGER" "platforms;android-35"
+          "$SDKMANAGER" "build-tools;35.0.0"
+
+      - name: pnpm etkinleştir
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.18.0 --activate
+          pnpm --version
+
+      - name: İki ZIP parçasını aç
         shell: bash
         run: |
           set -e
 
           mkdir -p "$GITHUB_WORKSPACE/project"
 
-          PARTS=$(find "$GITHUB_WORKSPACE" \
-            -maxdepth 2 \
+          PART1=$(find "$GITHUB_WORKSPACE" \
             -type f \
-            -name "sehirsurus-part*.zip" \
-            | sort)
+            -name "sehirsurus-part1.zip" \
+            | head -n 1)
 
-          if [ -z "$PARTS" ]; then
-            echo "sehirsurus-part1.zip ve sehirsurus-part2.zip bulunamadı."
+          PART2=$(find "$GITHUB_WORKSPACE" \
+            -type f \
+            -name "sehirsurus-part2.zip" \
+            | head -n 1)
+
+          if [ -z "$PART1" ]; then
+            echo "sehirsurus-part1.zip bulunamadı."
             exit 1
           fi
 
-          COUNT=0
-
-          while IFS= read -r ZIP_FILE; do
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Açılıyor: $ZIP_FILE"
-              unzip -o -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/project"
-              COUNT=$((COUNT + 1))
-            fi
-          done <<< "$PARTS"
-
-          if [ "$COUNT" -ne 2 ]; then
-            echo "HATA: İki ZIP parçası bulunamadı."
+          if [ -z "$PART2" ]; then
+            echo "sehirsurus-part2.zip bulunamadı."
             exit 1
           fi
+
+          echo "1. ZIP açılıyor: $PART1"
+          unzip -o -q "$PART1" -d "$GITHUB_WORKSPACE/project"
+
+          echo "2. ZIP açılıyor: $PART2"
+          unzip -o -q "$PART2" -d "$GITHUB_WORKSPACE/project"
 
           PACKAGE_JSON=$(find "$GITHUB_WORKSPACE/project" \
             -type f \
@@ -38,12 +94,64 @@
             | head -n 1)
 
           if [ -z "$PACKAGE_JSON" ]; then
-            echo "HATA: package.json bulunamadı."
+            echo "package.json bulunamadı."
             exit 1
           fi
 
           PROJECT_ROOT=$(dirname "$PACKAGE_JSON")
 
-          echo "İki ZIP başarıyla açıldı."
           echo "Proje kökü: $PROJECT_ROOT"
           echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+
+      - name: Bağımlılıkları yükle
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install
+          fi
+
+      - name: Web oyununu build et
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          pnpm typecheck
+          pnpm build
+
+      - name: Capacitor paketlerini kur
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          pnpm add @capacitor/core @capacitor/android
+          pnpm add -D @capacitor/cli
+
+      - name: Android projesini oluştur
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ]; then
+            npx cap init "Sehir Surusu Dogan" "com.sehirsurus.dogan" --web-dir dist
+          fi
+
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+          npx cap copy android
+          npx cap sync android
+
+      - name: APK oluştur
+        working-directory: ${{ env.PROJECT_ROOT }}/android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: APK dosyasını yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sehir-surusu-dogan-apk
+          path: ${{ env.PROJECT_ROOT }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
