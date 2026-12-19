@@ -27,7 +27,26 @@ jobs:
           gradle-version: '8.5'
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Error summary
+        if: failure()
+        run: |
+          {
+            echo "## Hata özeti"
+            echo '```'
+            grep -E "^e: |What went wrong|Execution failed|Could not |error:" -A 4 build.log | head -n 60 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
