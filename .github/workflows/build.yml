@@ -13,7 +13,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Unzip project
-        run: unzip -o KaranlikPark_Android.zip -d .
+        run: unzip -o KaranlikPark_3D.zip -d .
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
