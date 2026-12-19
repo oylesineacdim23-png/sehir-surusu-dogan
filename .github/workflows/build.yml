@@ -1,0 +1,147 @@
+name: Android APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: GitHub reposunu indir
+        uses: actions/checkout@v4
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Java 21 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Android SDK araçlarını kur
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+          accept-android-sdk-licenses: true
+
+      - name: Android paketlerini kur
+        shell: bash
+        run: |
+          set -e
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+          fi
+
+          echo "sdkmanager: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platform-tools"
+          "$SDKMANAGER" "platforms;android-35"
+          "$SDKMANAGER" "build-tools;35.0.0"
+
+      - name: pnpm etkinleştir
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.18.0 --activate
+          pnpm --version
+
+      - name: Proje klasörünü bul
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p "$GITHUB_WORKSPACE/project"
+
+          ZIP_FILE=$(find "$GITHUB_WORKSPACE" \
+            -type f \
+            -name "*.zip" \
+            -not -path "*/node_modules/*" \
+            | head -n 1 || true)
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "ZIP bulundu: $ZIP_FILE"
+            unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/project"
+          else
+            echo "ZIP bulunamadı, mevcut repo kullanılacak."
+            cp -R "$GITHUB_WORKSPACE/." "$GITHUB_WORKSPACE/project/"
+          fi
+
+          PACKAGE_JSON=$(find "$GITHUB_WORKSPACE/project" \
+            -type f \
+            -name "package.json" \
+            -not -path "*/node_modules/*" \
+            | head -n 1)
+
+          if [ -z "$PACKAGE_JSON" ]; then
+            echo "HATA: package.json bulunamadı."
+            exit 1
+          fi
+
+          PROJECT_ROOT=$(dirname "$PACKAGE_JSON")
+
+          echo "Proje kökü: $PROJECT_ROOT"
+          echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+
+      - name: Bağımlılıkları yükle
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install
+          fi
+
+      - name: Web oyununu build et
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          pnpm typecheck
+          pnpm build
+
+      - name: Capacitor paketlerini kur
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          pnpm add @capacitor/core @capacitor/android
+          pnpm add -D @capacitor/cli
+
+      - name: Android projesini oluştur
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          if [ ! -f capacitor.config.ts ] && [ ! -f capacitor.config.json ]; then
+            npx cap init "Sehir Surusu Dogan" "com.sehirsurus.dogan" --web-dir dist
+          fi
+
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+
+          npx cap copy android
+          npx cap sync android
+
+      - name: APK oluştur
+        working-directory: ${{ env.PROJECT_ROOT }}/android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: APK dosyasını yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sehir-surusu-dogan-apk
+          path: ${{ env.PROJECT_ROOT }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
